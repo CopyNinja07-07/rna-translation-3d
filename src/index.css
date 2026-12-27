@@ -1,37 +1,5 @@
 @import "tailwindcss";
 
-@font-face {
-  font-family: 'Plus Jakarta Sans';
-  src: url('/fonts/plus-jakarta-sans/PlusJakartaSans-Variable.ttf') format('truetype');
-  font-style: normal;
-  font-weight: 200 800;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'IBM Plex Mono';
-  src: url('/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf') format('truetype');
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'IBM Plex Mono';
-  src: url('/fonts/ibm-plex-mono/IBMPlexMono-Medium.ttf') format('truetype');
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'IBM Plex Mono';
-  src: url('/fonts/ibm-plex-mono/IBMPlexMono-SemiBold.ttf') format('truetype');
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-}
-
 @layer base {
   :root {
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -55,49 +23,4 @@
 .font-mono-tabular {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-}
-
-/* Custom precision timeline scrubber */
-input[type='range'].bio-scrubber {
-  -webkit-appearance: none;
-  appearance: none;
-  background: transparent;
-  cursor: pointer;
-}
-
-input[type='range'].bio-scrubber::-webkit-slider-runnable-track {
-  height: 6px;
-  border-radius: 9999px;
-}
-
-input[type='range'].bio-scrubber::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 16px;
-  width: 16px;
-  border-radius: 9999px;
-  background: #1d4ed8;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
-  margin-top: -5px;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-input[type='range'].bio-scrubber:hover::-webkit-slider-thumb {
-  transform: scale(1.15);
-}
-
-input[type='range'].bio-scrubber::-moz-range-track {
-  height: 6px;
-  border-radius: 9999px;
-}
-
-input[type='range'].bio-scrubber::-moz-range-thumb {
-  height: 16px;
-  width: 16px;
-  border-radius: 9999px;
-  background: #1d4ed8;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }

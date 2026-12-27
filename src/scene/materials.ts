@@ -18,22 +18,27 @@ export function detectSoftwareWebGL(): boolean {
 }
 
 export interface MolecularMaterials {
+  isSoftwareGl: boolean;
   nucleusEnvelope: THREE.MeshPhysicalMaterial;
   nucleusInnerGlow: THREE.MeshStandardMaterial;
   nuclearPore: THREE.MeshStandardMaterial;
   dnaStrandA: THREE.MeshStandardMaterial;
   dnaStrandB: THREE.MeshStandardMaterial;
-  dnaRung: THREE.MeshStandardMaterial;
   rnaPolymerase: THREE.MeshPhysicalMaterial;
+  spliceosome: THREE.MeshPhysicalMaterial;
+  intronStrand: THREE.MeshStandardMaterial;
+  capGolden: THREE.MeshStandardMaterial;
   mrnaBackbone: THREE.MeshStandardMaterial;
   ribosomeSmall: THREE.MeshPhysicalMaterial;
   ribosomeLarge: THREE.MeshPhysicalMaterial;
   ribosomePocket: THREE.MeshStandardMaterial;
   trnaBody: THREE.MeshPhysicalMaterial;
+  hBondGlow: THREE.MeshStandardMaterial;
   releaseFactor: THREE.MeshPhysicalMaterial;
   cellMembrane: THREE.MeshStandardMaterial;
   peptideBond: THREE.MeshStandardMaterial;
   baseMaterials: Record<Nucleotide, THREE.MeshStandardMaterial>;
+  setXrayMode: (enabled: boolean) => void;
   dispose: () => void;
 }
 
@@ -58,7 +63,7 @@ export function createMolecularMaterials(isSoftwareGl: boolean): MolecularMateri
     roughness: 0.65,
     metalness: 0.0,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.2,
     depthWrite: false,
   });
 
@@ -80,12 +85,6 @@ export function createMolecularMaterials(isSoftwareGl: boolean): MolecularMateri
     metalness: 0.05,
   });
 
-  const dnaRung = new THREE.MeshStandardMaterial({
-    color: 0x94a3b8,
-    roughness: 0.45,
-    metalness: 0.05,
-  });
-
   const rnaPolymerase = new THREE.MeshPhysicalMaterial({
     color: 0x5c82d6,
     roughness: 0.25,
@@ -96,6 +95,29 @@ export function createMolecularMaterials(isSoftwareGl: boolean): MolecularMateri
     clearcoat: 0.5,
     clearcoatRoughness: 0.2,
     depthWrite: false,
+  });
+
+  const spliceosome = new THREE.MeshPhysicalMaterial({
+    color: 0xe15fa2,
+    roughness: 0.26,
+    metalness: 0.02,
+    transmission: isSoftwareGl ? 0 : 0.35,
+    transparent: true,
+    opacity: isSoftwareGl ? 0.72 : 0.9,
+    clearcoat: 0.45,
+    depthWrite: false,
+  });
+
+  const intronStrand = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    roughness: 0.34,
+    metalness: 0.04,
+  });
+
+  const capGolden = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.24,
+    metalness: 0.18,
   });
 
   const mrnaBackbone = new THREE.MeshStandardMaterial({
@@ -151,6 +173,15 @@ export function createMolecularMaterials(isSoftwareGl: boolean): MolecularMateri
     opacity: 0.92,
   });
 
+  const hBondGlow = new THREE.MeshStandardMaterial({
+    color: 0x06b6d4,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.75,
+    roughness: 0.2,
+    transparent: true,
+    opacity: 0.88,
+  });
+
   const releaseFactor = new THREE.MeshPhysicalMaterial({
     color: 0xef4444,
     roughness: 0.28,
@@ -182,19 +213,42 @@ export function createMolecularMaterials(isSoftwareGl: boolean): MolecularMateri
     C: new THREE.MeshStandardMaterial({ color: BASE_COLORS.C, roughness: 0.34, metalness: 0.04 }),
   };
 
+  const setXrayMode = (enabled: boolean) => {
+    if (enabled) {
+      nucleusEnvelope.opacity = 0.18;
+      nucleusEnvelope.transmission = isSoftwareGl ? 0 : 0.88;
+      ribosomeSmall.opacity = 0.24;
+      ribosomeSmall.transmission = isSoftwareGl ? 0 : 0.85;
+      ribosomeLarge.opacity = 0.2;
+      ribosomeLarge.transmission = isSoftwareGl ? 0 : 0.88;
+      ribosomePocket.opacity = 0.35;
+    } else {
+      nucleusEnvelope.opacity = isSoftwareGl ? 0.34 : 0.86;
+      nucleusEnvelope.transmission = isSoftwareGl ? 0 : 0.68;
+      ribosomeSmall.opacity = isSoftwareGl ? 0.56 : 0.86;
+      ribosomeSmall.transmission = isSoftwareGl ? 0 : 0.55;
+      ribosomeLarge.opacity = isSoftwareGl ? 0.52 : 0.84;
+      ribosomeLarge.transmission = isSoftwareGl ? 0 : 0.58;
+      ribosomePocket.opacity = 0.22;
+    }
+  };
+
   const allMaterials: THREE.Material[] = [
     nucleusEnvelope,
     nucleusInnerGlow,
     nuclearPore,
     dnaStrandA,
     dnaStrandB,
-    dnaRung,
     rnaPolymerase,
+    spliceosome,
+    intronStrand,
+    capGolden,
     mrnaBackbone,
     ribosomeSmall,
     ribosomeLarge,
     ribosomePocket,
     trnaBody,
+    hBondGlow,
     releaseFactor,
     cellMembrane,
     peptideBond,
@@ -202,22 +256,27 @@ export function createMolecularMaterials(isSoftwareGl: boolean): MolecularMateri
   ];
 
   return {
+    isSoftwareGl,
     nucleusEnvelope,
     nucleusInnerGlow,
     nuclearPore,
     dnaStrandA,
     dnaStrandB,
-    dnaRung,
     rnaPolymerase,
+    spliceosome,
+    intronStrand,
+    capGolden,
     mrnaBackbone,
     ribosomeSmall,
     ribosomeLarge,
     ribosomePocket,
     trnaBody,
+    hBondGlow,
     releaseFactor,
     cellMembrane,
     peptideBond,
     baseMaterials,
+    setXrayMode,
     dispose: () => {
       for (const m of allMaterials) {
         m.dispose();

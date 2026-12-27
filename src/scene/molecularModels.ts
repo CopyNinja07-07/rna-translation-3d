@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import {
   BASE_COLORS,
-  CODONS,
-  MRNA_SEQUENCE,
+  CodonEntry,
+  decodeCodon,
+  MRNA_LEADER,
+  MRNA_POLYA_TAIL,
   Nucleotide,
+  RNANucleotide,
   StructureId,
 } from '../data/biologyData';
 import { MolecularMaterials } from './materials';
@@ -17,15 +20,22 @@ const _quat = new THREE.Quaternion();
 const _mat4 = new THREE.Matrix4();
 const _scale = new THREE.Vector3();
 
-function tagSelectable(root: THREE.Object3D, structureId: StructureId, subLabel?: string) {
+function tagSelectable(
+  root: THREE.Object3D,
+  structureId: StructureId,
+  choiceIndex?: number
+) {
   root.userData.structureId = structureId;
-  if (subLabel) {
-    root.userData.subLabel = subLabel;
+  if (choiceIndex !== undefined) {
+    root.userData.choiceIndex = choiceIndex;
   }
   root.traverse((child) => {
     child.layers.enable(1);
     if (!child.userData.structureId) {
       child.userData.structureId = structureId;
+    }
+    if (choiceIndex !== undefined) {
+      child.userData.choiceIndex = choiceIndex;
     }
   });
 }
@@ -46,17 +56,22 @@ function getComplementDNA(base: Nucleotide): Nucleotide {
 
 export interface TRNAActor {
   group: THREE.Group;
-  bodyMeshes: THREE.Mesh[];
+  bodyMat: THREE.MeshPhysicalMaterial;
   prongMeshes: THREE.Mesh[];
   aminoSphere: THREE.Mesh;
   aminoMat: THREE.MeshStandardMaterial;
   prongMats: THREE.MeshStandardMaterial[];
 }
 
-function createTRNAActor(mats: MolecularMaterials, withAmino = true): TRNAActor {
+function createTRNAActor(
+  mats: MolecularMaterials,
+  withAmino = true,
+  ownBodyMat = false,
+  choiceIndex?: number
+): TRNAActor {
   const group = new THREE.Group();
+  const bodyMat = ownBodyMat ? mats.trnaBody.clone() : mats.trnaBody;
 
-  // Sculpted L-shaped / cloverleaf 3D tRNA body (composite 5-part silhouette)
   const stemCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.58, 0),
     new THREE.Vector3(0, -0.15, 0.05),
@@ -65,28 +80,25 @@ function createTRNAActor(mats: MolecularMaterials, withAmino = true): TRNAActor 
     new THREE.Vector3(0.55, 0.78, 0),
   ]);
   const stemGeo = new THREE.TubeGeometry(stemCurve, 22, 0.14, 12, false);
-  const stemMesh = new THREE.Mesh(stemGeo, mats.trnaBody);
+  const stemMesh = new THREE.Mesh(stemGeo, bodyMat);
 
-  // D-loop & T-loop lateral lobes
   const lobeGeo = new THREE.SphereGeometry(0.21, 18, 14);
-  const dLobe = new THREE.Mesh(lobeGeo, mats.trnaBody);
+  const dLobe = new THREE.Mesh(lobeGeo, bodyMat);
   dLobe.scale.set(1.15, 0.85, 0.75);
   dLobe.position.set(-0.22, 0.18, 0.08);
 
-  const tLobe = new THREE.Mesh(lobeGeo, mats.trnaBody);
+  const tLobe = new THREE.Mesh(lobeGeo, bodyMat);
   tLobe.scale.set(1.1, 0.9, 0.75);
   tLobe.position.set(0.24, 0.24, -0.08);
 
-  // Anticodon loop collar
   const collarGeo = new THREE.TorusGeometry(0.18, 0.075, 10, 20);
-  const collar = new THREE.Mesh(collarGeo, mats.trnaBody);
+  const collar = new THREE.Mesh(collarGeo, bodyMat);
   collar.rotation.x = Math.PI / 2;
   collar.scale.set(1.5, 0.85, 1);
   collar.position.set(0, -0.56, 0);
 
   group.add(stemMesh, dLobe, tLobe, collar);
 
-  // 3 anticodon prongs
   const prongGeo = new THREE.CapsuleGeometry(0.045, 0.18, 6, 10);
   const prongMeshes: THREE.Mesh[] = [];
   const prongMats: THREE.MeshStandardMaterial[] = [];
@@ -104,7 +116,6 @@ function createTRNAActor(mats: MolecularMaterials, withAmino = true): TRNAActor 
     prongMats.push(pMat);
   }
 
-  // Attached amino acid sphere at 3' acceptor arm
   const aminoMat = new THREE.MeshStandardMaterial({
     color: 0xf59e0b,
     roughness: 0.26,
@@ -115,11 +126,11 @@ function createTRNAActor(mats: MolecularMaterials, withAmino = true): TRNAActor 
   aminoSphere.visible = withAmino;
   group.add(aminoSphere);
 
-  tagSelectable(group, 'trna');
+  tagSelectable(group, 'trna', choiceIndex);
 
   return {
     group,
-    bodyMeshes: [stemMesh, dLobe, tLobe, collar],
+    bodyMat,
     prongMeshes,
     aminoSphere,
     aminoMat,
@@ -151,15 +162,26 @@ interface MRNABaseNode {
   stem: THREE.Mesh;
   tip: THREE.Mesh;
   codonBracket: THREE.Mesh | null;
-  baseLetter: Nucleotide;
   index: number;
+}
+
+export interface MatchSceneOptions {
+  active: boolean;
+  choices: CodonEntry[];
+  rejectedChoiceIndex: number | null;
+  rejectedTimer: number;
 }
 
 export interface MolecularSceneController {
   root: THREE.Group;
   selectableRoots: THREE.Object3D[];
-  update: (progress: number, elapsed: number) => void;
-  setHighlight: (hoveredId: StructureId | null, selectedId: StructureId | null) => void;
+  setSequence: (codons: string[], intronBases: RNANucleotide[]) => void;
+  setHighlight: (
+    hoveredId: StructureId | null,
+    selectedId: StructureId | null,
+    hoveredChoiceIndex?: number | null
+  ) => void;
+  update: (progress: number, elapsed: number, matchOptions?: MatchSceneOptions) => void;
   dispose: () => void;
 }
 
@@ -174,15 +196,22 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     return g;
   };
 
+  // Active sequence state (12 codons -> 3 leader + 36 coding + 5 poly-A = 44 bases)
+  let decodedCodons: CodonEntry[] = [];
+  let fullMRNASequence: RNANucleotide[] = [];
+  let stopCodonIndex = 11;
+  let activeIntronBases: RNANucleotide[] = ['G', 'U', 'A', 'G', 'A', 'U'];
+
   // ---------------------------------------------------------------------------
-  // 1. Cytoplasmic Cell Membrane Arc & Gentle Floating Vesicles (Background)
+  // 1. Cytoplasmic Cell Membrane Arc & Floating Vesicles
   // ---------------------------------------------------------------------------
   const membraneCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(9.5, -8.5, -3.5),
-    new THREE.Vector3(13.8, -3.2, -3.2),
-    new THREE.Vector3(14.5, 2.5, -3.0),
-    new THREE.Vector3(11.2, 8.2, -3.5),
+    new THREE.Vector3(10.5, -9.0, -3.5),
+    new THREE.Vector3(14.5, -3.2, -3.2),
+    new THREE.Vector3(15.2, 2.5, -3.0),
+    new THREE.Vector3(11.8, 8.6, -3.5),
   ]);
+  const membraneGroup = new THREE.Group();
   const outerMembrane = new THREE.Mesh(
     trackGeo(new THREE.TubeGeometry(membraneCurve, 48, 0.22, 10, false)),
     mats.cellMembrane
@@ -192,58 +221,52 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     mats.cellMembrane
   );
   innerMembrane.position.set(-0.48, 0, 0.1);
-  root.add(outerMembrane, innerMembrane);
+  membraneGroup.add(outerMembrane, innerMembrane);
+  tagSelectable(membraneGroup, 'cell_membrane');
+  root.add(membraneGroup);
+  selectableRoots.push(membraneGroup);
 
-  // Cytoplasmic floating micro-particles (InstancedMesh)
-  const particleCount = 42;
+  const particleCount = 46;
   const particleGeo = trackGeo(new THREE.SphereGeometry(0.06, 8, 8));
   const particleMat = new THREE.MeshStandardMaterial({
     color: 0xb8d4dc,
     roughness: 0.7,
     transparent: true,
-    opacity: 0.48,
+    opacity: 0.46,
   });
   disposableMaterials.push(particleMat);
   const particleMesh = new THREE.InstancedMesh(particleGeo, particleMat, particleCount);
   const particleSeeds: Array<{ x: number; y: number; z: number; s: number; phase: number }> = [];
   for (let i = 0; i < particleCount; i++) {
-    const px = -10 + ((i * 37) % 24);
+    const px = -10.5 + ((i * 37) % 25);
     const py = -5.5 + ((i * 29) % 12);
     const pz = -4.5 + ((i * 19) % 7);
     const s = 0.65 + ((i * 13) % 10) * 0.08;
     particleSeeds.push({ x: px, y: py, z: pz, s, phase: i * 0.7 });
-    _vA.set(px, py, pz);
-    _scale.set(s, s, s);
-    _quat.identity();
-    _mat4.compose(_vA, _quat, _scale);
-    particleMesh.setMatrixAt(i, _mat4);
   }
-  particleMesh.computeBoundingSphere();
+  particleMesh.frustumCulled = false;
   root.add(particleMesh);
 
   // ---------------------------------------------------------------------------
-  // 2. Cell Nucleus & Nuclear Pore Complex (Upper-Left)
+  // 2. Cell Nucleus & Nuclear Pore Complex
   // ---------------------------------------------------------------------------
   const nucleusCenter = new THREE.Vector3(-6.4, 2.7, -0.4);
   const nucleusGroup = new THREE.Group();
   nucleusGroup.position.copy(nucleusCenter);
 
-  // Cutaway outer lavender shell (open toward front-right so DNA is clearly visible)
-  const outerShellGeo = trackGeo(
-    new THREE.SphereGeometry(3.85, 44, 32, 0.7, Math.PI * 1.62, 0.15, Math.PI - 0.3)
+  const outerShell = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(3.85, 44, 32, 0.7, Math.PI * 1.62, 0.15, Math.PI - 0.3)),
+    mats.nucleusEnvelope
   );
-  const outerShell = new THREE.Mesh(outerShellGeo, mats.nucleusEnvelope);
   outerShell.rotation.y = Math.PI * 0.55;
   outerShell.renderOrder = 5;
 
-  // Inner chromatin glow core
   const innerCore = new THREE.Mesh(
     trackGeo(new THREE.SphereGeometry(3.35, 32, 24)),
     mats.nucleusInnerGlow
   );
   innerCore.renderOrder = 2;
 
-  // Cutaway rim ring for clean scientific cross-section read
   const rimCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(2.15, 2.8, 1.5),
     new THREE.Vector3(3.3, 1.1, 1.65),
@@ -253,16 +276,14 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   ]);
   const rimAccent = new THREE.Mesh(
     trackGeo(new THREE.TubeGeometry(rimCurve, 28, 0.11, 10, false)),
-    mats.nuclearPore
+    mats.nucleusEnvelope
   );
-  rimAccent.material = mats.nucleusEnvelope;
 
   nucleusGroup.add(innerCore, outerShell, rimAccent);
   tagSelectable(nucleusGroup, 'nucleus');
   root.add(nucleusGroup);
   selectableRoots.push(nucleusGroup);
 
-  // Nuclear Pore Complex positioned along the mRNA exit path
   const porePos = new THREE.Vector3(-3.05, 1.15, 0.05);
   const poreGroup = new THREE.Group();
   poreGroup.position.copy(porePos);
@@ -285,13 +306,13 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   selectableRoots.push(poreGroup);
 
   // ---------------------------------------------------------------------------
-  // 3. DNA Double Helix & Transcription Bubble
+  // 3. DNA Double Helix & RNA Polymerase
   // ---------------------------------------------------------------------------
   const dnaGroup = new THREE.Group();
   const dnaStart = new THREE.Vector3(-9.2, 3.25, -0.45);
   const dnaEnd = new THREE.Vector3(-3.8, 2.55, -0.45);
   const dnaSegments: DNASegment[] = [];
-  const segCount = 34;
+  const segCount = 38;
 
   const bbSphereGeo = trackGeo(new THREE.SphereGeometry(0.11, 12, 10));
   const halfRungGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.42, 8));
@@ -300,9 +321,8 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     const u = i / (segCount - 1);
     const backboneA = new THREE.Mesh(bbSphereGeo, mats.dnaStrandA);
     const backboneB = new THREE.Mesh(bbSphereGeo, mats.dnaStrandB);
-    const baseLetter = MRNA_SEQUENCE[i % MRNA_SEQUENCE.length];
-    const rungA = new THREE.Mesh(halfRungGeo, mats.baseMaterials[baseLetter]);
-    const rungB = new THREE.Mesh(halfRungGeo, mats.baseMaterials[getComplementDNA(baseLetter)]);
+    const rungA = new THREE.Mesh(halfRungGeo, mats.baseMaterials.A);
+    const rungB = new THREE.Mesh(halfRungGeo, mats.baseMaterials.T);
 
     dnaGroup.add(backboneA, backboneB, rungA, rungB);
     dnaSegments.push({
@@ -311,16 +331,13 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
       rungA,
       rungB,
       u,
-      basePhase: u * Math.PI * 6.5,
+      basePhase: u * Math.PI * 7.0,
     });
   }
   tagSelectable(dnaGroup, 'dna');
   root.add(dnaGroup);
   selectableRoots.push(dnaGroup);
 
-  // ---------------------------------------------------------------------------
-  // 4. RNA Polymerase Enzyme Complex
-  // ---------------------------------------------------------------------------
   const polyGroup = new THREE.Group();
   const polyMain = new THREE.Mesh(
     trackGeo(new THREE.SphereGeometry(0.72, 24, 20)),
@@ -344,25 +361,71 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   selectableRoots.push(polyGroup);
 
   // ---------------------------------------------------------------------------
-  // 5. mRNA Strand & Codon Base Nodes
+  // 4. Spliceosome & Excised Intron Lariat (Stage 2: RNA Processing)
+  // ---------------------------------------------------------------------------
+  const spliceGroup = new THREE.Group();
+  const spliceRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.48, 0.15, 14, 26)),
+    mats.spliceosome
+  );
+  spliceGroup.add(spliceRing);
+  const spliceLobeGeo = trackGeo(new THREE.SphereGeometry(0.24, 14, 12));
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const lobe = new THREE.Mesh(spliceLobeGeo, mats.spliceosome);
+    lobe.position.set(Math.cos(a) * 0.5, Math.sin(a) * 0.5, 0.08);
+    spliceGroup.add(lobe);
+  }
+  spliceGroup.visible = false;
+  spliceGroup.renderOrder = 4;
+  tagSelectable(spliceGroup, 'spliceosome');
+  root.add(spliceGroup);
+  selectableRoots.push(spliceGroup);
+
+  const intronGroup = new THREE.Group();
+  const intronRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.36, 0.065, 10, 28)),
+    mats.intronStrand
+  );
+  const intronTail = new THREE.Mesh(
+    trackGeo(new THREE.CapsuleGeometry(0.055, 0.34, 6, 10)),
+    mats.intronStrand
+  );
+  intronTail.position.set(0.36, -0.18, 0);
+  intronTail.rotation.z = -0.5;
+  intronGroup.add(intronRing, intronTail);
+  const intronBaseBeads: THREE.Mesh[] = [];
+  const intronBeadGeo = trackGeo(new THREE.SphereGeometry(0.07, 10, 8));
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const b = new THREE.Mesh(intronBeadGeo, mats.baseMaterials[activeIntronBases[i]]);
+    b.position.set(Math.cos(a) * 0.25, Math.sin(a) * 0.25, 0);
+    intronGroup.add(b);
+    intronBaseBeads.push(b);
+  }
+  intronGroup.visible = false;
+  tagSelectable(intronGroup, 'intron');
+  root.add(intronGroup);
+  selectableRoots.push(intronGroup);
+
+  // ---------------------------------------------------------------------------
+  // 5. mRNA Strand (44 bases), 5' Cap, Poly-A Tail & Codon Brackets
   // ---------------------------------------------------------------------------
   const mrnaGroup = new THREE.Group();
-  // Path runs from inside nucleus -> nuclear pore -> horizontal decoding groove -> 3' exit
   const mrnaBasePath = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-8.2, 2.75, -0.35), // 0.00 (inside nucleus)
+    new THREE.Vector3(-8.2, 2.75, -0.35),
     new THREE.Vector3(-5.8, 2.25, -0.2),
-    new THREE.Vector3(-3.05, 1.15, 0.05), // Nuclear pore
+    new THREE.Vector3(-3.05, 1.15, 0.05),
     new THREE.Vector3(-1.3, -0.65, 0.25),
-    new THREE.Vector3(0.4, -1.35, 0.35), // Entering ribosome region
-    new THREE.Vector3(2.55, -1.35, 0.35), // P-site center
-    new THREE.Vector3(4.8, -1.35, 0.35), // Approaching A-site
-    new THREE.Vector3(7.6, -1.25, 0.3),
-    new THREE.Vector3(10.8, -1.0, 0.15),
-    new THREE.Vector3(14.5, -0.8, -0.1),
+    new THREE.Vector3(0.4, -1.35, 0.35),
+    new THREE.Vector3(2.55, -1.35, 0.35), // P-site
+    new THREE.Vector3(4.8, -1.35, 0.35),  // A-site+
+    new THREE.Vector3(8.2, -1.25, 0.3),
+    new THREE.Vector3(12.2, -1.0, 0.12),
+    new THREE.Vector3(16.5, -0.7, -0.1),
   ]);
 
-  // Continuous mRNA backbone ribbon made of articulated bead segments for smooth zero-GC emergence
-  const mrnaTotalSamples = 96;
+  const mrnaTotalSamples = 118;
   const mrnaBackboneGeo = trackGeo(new THREE.SphereGeometry(0.085, 10, 8));
   const mrnaBackboneInst = new THREE.InstancedMesh(
     mrnaBackboneGeo,
@@ -372,10 +435,25 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   mrnaBackboneInst.frustumCulled = false;
   mrnaGroup.add(mrnaBackboneInst);
 
-  // Nucleotide base bars & triplet codon brackets
-  const baseStemGeo = trackGeo(new THREE.BoxGeometry(0.08, 0.34, 0.08));
-  const baseTipGeo = trackGeo(new THREE.SphereGeometry(0.055, 10, 8));
-  const bracketGeo = trackGeo(new THREE.BoxGeometry(0.84, 0.045, 0.06));
+  // Golden 5' Methylguanosine Cap
+  const capGroup = new THREE.Group();
+  const capCore = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.2, 18, 14)),
+    mats.capGolden
+  );
+  const capRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.24, 0.04, 8, 18)),
+    mats.capGolden
+  );
+  capGroup.add(capCore, capRing);
+  capGroup.visible = false;
+  tagSelectable(capGroup, 'cap_tail');
+  root.add(capGroup);
+  selectableRoots.push(capGroup);
+
+  const baseStemGeo = trackGeo(new THREE.BoxGeometry(0.075, 0.33, 0.075));
+  const baseTipGeo = trackGeo(new THREE.SphereGeometry(0.052, 10, 8));
+  const bracketGeo = trackGeo(new THREE.BoxGeometry(0.76, 0.045, 0.06));
   const bracketMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
     roughness: 0.5,
@@ -384,27 +462,19 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   });
   disposableMaterials.push(bracketMat);
 
+  const totalBases = 44; // 3 leader + 36 coding (12 codons) + 5 poly-A
   const mrnaNodes: MRNABaseNode[] = [];
-  for (let i = 0; i < MRNA_SEQUENCE.length; i++) {
-    const base = MRNA_SEQUENCE[i];
-    const stem = new THREE.Mesh(baseStemGeo, mats.baseMaterials[base]);
-    const tip = new THREE.Mesh(baseTipGeo, mats.baseMaterials[base]);
+  for (let i = 0; i < totalBases; i++) {
+    const stem = new THREE.Mesh(baseStemGeo, mats.baseMaterials.A);
+    const tip = new THREE.Mesh(baseTipGeo, mats.baseMaterials.A);
     mrnaGroup.add(stem, tip);
 
-    // Every start of a coding triplet (indices 3, 6, 9, ..., 24) gets a subtle bracket underneath
     let codonBracket: THREE.Mesh | null = null;
-    if (i >= 3 && i < 27 && (i - 3) % 3 === 0) {
+    if (i >= 3 && i < 39 && (i - 3) % 3 === 0) {
       codonBracket = new THREE.Mesh(bracketGeo, bracketMat);
       mrnaGroup.add(codonBracket);
     }
-
-    mrnaNodes.push({
-      stem,
-      tip,
-      codonBracket,
-      baseLetter: base,
-      index: i,
-    });
+    mrnaNodes.push({ stem, tip, codonBracket, index: i });
   }
 
   tagSelectable(mrnaGroup, 'mrna');
@@ -416,7 +486,6 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   // ---------------------------------------------------------------------------
   const ribosomeCenter = new THREE.Vector3(2.55, -0.85, 0.35);
 
-  // Small Subunit (40S) - seated below mRNA
   const smallSubunit = new THREE.Group();
   smallSubunit.position.set(ribosomeCenter.x, -1.95, ribosomeCenter.z);
   const smallBody = new THREE.Mesh(
@@ -439,23 +508,19 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   smallPlatform.position.set(0.95, 0.1, 0.02);
   smallPlatform.scale.set(1.05, 0.68, 0.88);
   smallPlatform.renderOrder = 6;
-
   smallSubunit.add(smallBody, smallHead, smallPlatform);
   tagSelectable(smallSubunit, 'ribosome_small');
   root.add(smallSubunit);
   selectableRoots.push(smallSubunit);
 
-  // Large Subunit (60S) - domed cap above mRNA with A/P/E pocket guides
   const largeSubunit = new THREE.Group();
   largeSubunit.position.set(ribosomeCenter.x, 0.15, ribosomeCenter.z);
-
   const largeDome = new THREE.Mesh(
     trackGeo(new THREE.SphereGeometry(1.95, 36, 26)),
     mats.ribosomeLarge
   );
   largeDome.scale.set(1.38, 1.05, 0.95);
   largeDome.renderOrder = 7;
-
   const largeLeftRidge = new THREE.Mesh(
     trackGeo(new THREE.SphereGeometry(0.92, 24, 18)),
     mats.ribosomeLarge
@@ -463,7 +528,6 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   largeLeftRidge.position.set(-1.35, -0.35, 0.12);
   largeLeftRidge.scale.set(0.95, 1.05, 0.85);
   largeLeftRidge.renderOrder = 7;
-
   const largeRightStalk = new THREE.Mesh(
     trackGeo(new THREE.SphereGeometry(0.86, 24, 18)),
     mats.ribosomeLarge
@@ -472,7 +536,6 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   largeRightStalk.scale.set(0.92, 1.0, 0.85);
   largeRightStalk.renderOrder = 7;
 
-  // Translucent E, P, A pocket columns inside the 60S subunit
   const pocketGeo = trackGeo(new THREE.CapsuleGeometry(0.32, 0.65, 8, 14));
   const ePocket = new THREE.Mesh(pocketGeo, mats.ribosomePocket);
   ePocket.position.set(-1.0, -0.62, 0.02);
@@ -487,30 +550,53 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   selectableRoots.push(largeSubunit);
 
   // ---------------------------------------------------------------------------
-  // 7. tRNA Actors (Active Ribosome Trio + Ambient Cytoplasmic tRNAs)
+  // 7. Hydrogen Bond Energy Bridges at A-site (3 base pairs)
   // ---------------------------------------------------------------------------
-  const tRNAPSite = createTRNAActor(mats, true);
-  const tRNAASite = createTRNAActor(mats, true);
-  const tRNAESite = createTRNAActor(mats, false);
+  const hBondGroup = new THREE.Group();
+  const hBondMeshes: THREE.Mesh[] = [];
+  const hBondGeo = trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.24, 8));
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.Mesh(hBondGeo, mats.hBondGlow);
+    m.position.set(3.56 + (i - 1) * 0.21, -1.06, 0.36);
+    hBondGroup.add(m);
+    hBondMeshes.push(m);
+  }
+  hBondGroup.visible = false;
+  tagSelectable(hBondGroup, 'trna');
+  root.add(hBondGroup);
+  selectableRoots.push(hBondGroup);
+
+  // ---------------------------------------------------------------------------
+  // 8. tRNA Trio (P, A, E) + Ambient tRNAs + 3 Interactive Match Candidate tRNAs
+  // ---------------------------------------------------------------------------
+  const tRNAPSite = createTRNAActor(mats, true, false);
+  const tRNAASite = createTRNAActor(mats, true, false);
+  const tRNAESite = createTRNAActor(mats, false, false);
   root.add(tRNAPSite.group, tRNAASite.group, tRNAESite.group);
   selectableRoots.push(tRNAPSite.group, tRNAASite.group, tRNAESite.group);
 
-  // 2 ambient waiting charged tRNAs in upper-right cytoplasm (like NIH diagram)
-  const ambientTRNA1 = createTRNAActor(mats, true);
-  setTRNACodonColors(ambientTRNA1, CODONS[3].anticodon!, CODONS[3].color);
-  ambientTRNA1.group.position.set(7.8, 2.3, -0.8);
+  const ambientTRNA1 = createTRNAActor(mats, true, false);
+  ambientTRNA1.group.position.set(8.2, 2.5, -0.8);
   ambientTRNA1.group.rotation.z = -0.35;
-
-  const ambientTRNA2 = createTRNAActor(mats, true);
-  setTRNACodonColors(ambientTRNA2, CODONS[5].anticodon!, CODONS[5].color);
-  ambientTRNA2.group.position.set(10.2, 3.6, -1.6);
+  const ambientTRNA2 = createTRNAActor(mats, true, false);
+  ambientTRNA2.group.position.set(10.6, 3.8, -1.6);
   ambientTRNA2.group.rotation.z = -0.5;
-
   root.add(ambientTRNA1.group, ambientTRNA2.group);
   selectableRoots.push(ambientTRNA1.group, ambientTRNA2.group);
 
+  const matchChoiceActors: TRNAActor[] = [
+    createTRNAActor(mats, true, true, 0),
+    createTRNAActor(mats, true, true, 1),
+    createTRNAActor(mats, true, true, 2),
+  ];
+  for (const ch of matchChoiceActors) {
+    ch.group.visible = false;
+    root.add(ch.group);
+    selectableRoots.push(ch.group);
+  }
+
   // ---------------------------------------------------------------------------
-  // 8. Release Factor (Termination Complex)
+  // 9. Release Factor & 12-Residue Foldable Polypeptide Chain
   // ---------------------------------------------------------------------------
   const rfGroup = new THREE.Group();
   const rfLobe1 = new THREE.Mesh(
@@ -529,18 +615,16 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   root.add(rfGroup);
   selectableRoots.push(rfGroup);
 
-  // ---------------------------------------------------------------------------
-  // 9. Growing Polypeptide Chain (7 Amino Acid Beads + Peptide Bonds)
-  // ---------------------------------------------------------------------------
+  const maxResidues = 12;
   const polyChainGroup = new THREE.Group();
   const chainBeads: THREE.Mesh[] = [];
   const chainBonds: THREE.Mesh[] = [];
-  const chainGeo = trackGeo(new THREE.SphereGeometry(0.21, 20, 16));
-  const bondGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 1.0, 10));
+  const chainGeo = trackGeo(new THREE.SphereGeometry(0.2, 20, 16));
+  const bondGeo = trackGeo(new THREE.CylinderGeometry(0.052, 0.052, 1.0, 10));
 
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < maxResidues; i++) {
     const aaMat = new THREE.MeshStandardMaterial({
-      color: CODONS[i].color,
+      color: 0xf59e0b,
       roughness: 0.25,
       metalness: 0.05,
     });
@@ -561,24 +645,80 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   root.add(polyChainGroup);
   selectableRoots.push(polyChainGroup);
 
+  // ---------------------------------------------------------------------------
+  // Sequence Updater (supports gene switching & live point mutations)
+  // ---------------------------------------------------------------------------
+  function setSequence(codons: string[], intronBases: RNANucleotide[]) {
+    decodedCodons = codons.map((c, idx) => decodeCodon(c, idx));
+    stopCodonIndex = decodedCodons.findIndex((c) => c.isStop);
+    if (stopCodonIndex === -1) stopCodonIndex = codons.length - 1;
+
+    activeIntronBases = intronBases;
+    fullMRNASequence = [
+      ...MRNA_LEADER,
+      ...codons.flatMap((c) => c.split('') as RNANucleotide[]),
+      ...MRNA_POLYA_TAIL,
+    ];
+
+    for (let i = 0; i < dnaSegments.length; i++) {
+      const base = fullMRNASequence[i % fullMRNASequence.length];
+      dnaSegments[i].rungA.material = mats.baseMaterials[base];
+      dnaSegments[i].rungB.material = mats.baseMaterials[getComplementDNA(base)];
+    }
+
+    for (let i = 0; i < mrnaNodes.length; i++) {
+      const base = fullMRNASequence[i] || 'A';
+      mrnaNodes[i].stem.material = mats.baseMaterials[base];
+      mrnaNodes[i].tip.material = mats.baseMaterials[base];
+    }
+
+    for (let i = 0; i < intronBaseBeads.length; i++) {
+      const b = activeIntronBases[i % activeIntronBases.length];
+      intronBaseBeads[i].material = mats.baseMaterials[b];
+    }
+
+    for (let i = 0; i < chainBeads.length; i++) {
+      const entry = decodedCodons[i];
+      if (entry) {
+        (chainBeads[i].material as THREE.MeshStandardMaterial).color.set(entry.color);
+      }
+    }
+
+    if (decodedCodons[3]?.anticodon) {
+      setTRNACodonColors(ambientTRNA1, decodedCodons[3].anticodon, decodedCodons[3].color);
+    }
+    if (decodedCodons[5]?.anticodon) {
+      setTRNACodonColors(ambientTRNA2, decodedCodons[5].anticodon, decodedCodons[5].color);
+    }
+  }
+
+  // Initialize default sequence
+  setSequence(
+    ['AUG', 'GUG', 'CAC', 'CUG', 'ACU', 'CCU', 'GAG', 'GAG', 'AAG', 'UCU', 'GCC', 'UAA'],
+    ['G', 'U', 'A', 'G', 'A', 'U']
+  );
+
   // Highlight state tracking
   let currentHovered: StructureId | null = null;
   let currentSelected: StructureId | null = null;
+  let currentHoveredChoice: number | null = null;
 
-  const setHighlight = (hoveredId: StructureId | null, selectedId: StructureId | null) => {
+  const setHighlight = (
+    hoveredId: StructureId | null,
+    selectedId: StructureId | null,
+    hoveredChoiceIndex: number | null = null
+  ) => {
     currentHovered = hoveredId;
     currentSelected = selectedId;
+    currentHoveredChoice = hoveredChoiceIndex;
   };
 
-  // ---------------------------------------------------------------------------
-  // Helper: evaluate deterministic molecular choreography for t ∈ [0, 1]
-  // ---------------------------------------------------------------------------
-  const baseSpacing = 0.0145; // curve u distance per nucleotide base
+  const baseSpacing = 0.0112; // curve u distance per base (44 bases fit smoothly)
 
-  function update(progress: number, elapsed: number) {
+  function update(progress: number, elapsed: number, matchOptions?: MatchSceneOptions) {
     const t = THREE.MathUtils.clamp(progress, 0, 1);
 
-    // Subtle cytoplasmic vesicle drift
+    // Subtle cytoplasmic particle drift
     for (let i = 0; i < particleCount; i++) {
       const p = particleSeeds[i];
       _vA.set(
@@ -593,15 +733,23 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     }
     particleMesh.instanceMatrix.needsUpdate = true;
 
-    // Gentle hover / selection emissive pulse on materials
-    const pulse = 0.18 + Math.sin(elapsed * 3.2) * 0.06;
+    // Hover / Selection emissive pulse
+    const pulse = 0.2 + Math.sin(elapsed * 3.4) * 0.06;
     const activeTarget = currentSelected || currentHovered;
+    mats.cellMembrane.emissive.setHex(activeTarget === 'cell_membrane' ? 0x64748b : 0x000000);
+    mats.cellMembrane.emissiveIntensity = activeTarget === 'cell_membrane' ? pulse : 0;
     mats.nucleusEnvelope.emissive.setHex(activeTarget === 'nucleus' ? 0x6d28d9 : 0x000000);
     mats.nucleusEnvelope.emissiveIntensity = activeTarget === 'nucleus' ? pulse : 0;
     mats.nuclearPore.emissive.setHex(activeTarget === 'nuclear_pore' ? 0x7c3aed : 0x000000);
     mats.nuclearPore.emissiveIntensity = activeTarget === 'nuclear_pore' ? pulse : 0;
     mats.rnaPolymerase.emissive.setHex(activeTarget === 'rna_polymerase' ? 0x2563eb : 0x000000);
     mats.rnaPolymerase.emissiveIntensity = activeTarget === 'rna_polymerase' ? pulse : 0;
+    mats.spliceosome.emissive.setHex(activeTarget === 'spliceosome' ? 0xdb2777 : 0x000000);
+    mats.spliceosome.emissiveIntensity = activeTarget === 'spliceosome' ? pulse : 0;
+    mats.intronStrand.emissive.setHex(activeTarget === 'intron' ? 0x059669 : 0x000000);
+    mats.intronStrand.emissiveIntensity = activeTarget === 'intron' ? pulse : 0;
+    mats.capGolden.emissive.setHex(activeTarget === 'cap_tail' ? 0xd97706 : 0x000000);
+    mats.capGolden.emissiveIntensity = activeTarget === 'cap_tail' ? pulse : 0;
     mats.dnaStrandA.emissive.setHex(activeTarget === 'dna' ? 0x1d4ed8 : 0x000000);
     mats.dnaStrandA.emissiveIntensity = activeTarget === 'dna' ? pulse : 0;
     mats.mrnaBackbone.emissive.setHex(activeTarget === 'mrna' ? 0x1d4ed8 : 0x000000);
@@ -610,17 +758,20 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     mats.ribosomeSmall.emissiveIntensity = activeTarget === 'ribosome_small' ? pulse : 0;
     mats.ribosomeLarge.emissive.setHex(activeTarget === 'ribosome_large' ? 0x0e7490 : 0x000000);
     mats.ribosomeLarge.emissiveIntensity = activeTarget === 'ribosome_large' ? pulse : 0;
-    mats.trnaBody.emissive.setHex(activeTarget === 'trna' ? 0x0284c7 : 0x000000);
-    mats.trnaBody.emissiveIntensity = activeTarget === 'trna' ? pulse : 0;
+    mats.trnaBody.emissive.setHex(
+      activeTarget === 'trna' && currentHoveredChoice === null ? 0x0284c7 : 0x000000
+    );
+    mats.trnaBody.emissiveIntensity =
+      activeTarget === 'trna' && currentHoveredChoice === null ? pulse : 0;
     mats.releaseFactor.emissive.setHex(activeTarget === 'release_factor' ? 0xdc2626 : 0x000000);
     mats.releaseFactor.emissiveIntensity = activeTarget === 'release_factor' ? pulse : 0;
 
     // -------------------------------------------------------------------------
-    // A. Transcription: DNA Double Helix & RNA Polymerase (t: 0.0 -> 0.22)
+    // Stage 1: Transcription (0.00 -> 0.16)
     // -------------------------------------------------------------------------
-    const transProgress = THREE.MathUtils.clamp(t / 0.22, 0, 1);
+    const transProgress = THREE.MathUtils.clamp(t / 0.16, 0, 1);
     const polyU = THREE.MathUtils.lerp(0.14, 0.86, transProgress);
-    const bubbleActive = t < 0.24 ? 1 - THREE.MathUtils.smoothstep(t, 0.2, 0.24) : 0;
+    const bubbleActive = t < 0.18 ? 1 - THREE.MathUtils.smoothstep(t, 0.15, 0.18) : 0;
 
     for (let i = 0; i < segCount; i++) {
       const seg = dnaSegments[i];
@@ -632,11 +783,9 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
 
       const dy = Math.sin(angle) * radius;
       const dz = Math.cos(angle) * radius;
-
       seg.backboneA.position.set(_vA.x, _vA.y + dy, _vA.z + dz);
       seg.backboneB.position.set(_vA.x, _vA.y - dy, _vA.z - dz);
 
-      // Rung halves pull apart inside the transcription bubble
       const gap = bubble * 0.24;
       const dirY = Math.sin(angle);
       const dirZ = Math.cos(angle);
@@ -650,7 +799,6 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
         _vA.y - dirY * (radius * 0.48 + gap * 0.5),
         _vA.z - dirZ * (radius * 0.48 + gap * 0.5)
       );
-
       _vB.set(0, dirY, dirZ).normalize();
       seg.rungA.quaternion.setFromUnitVectors(_vUp, _vB);
       seg.rungB.quaternion.setFromUnitVectors(_vUp, _vB);
@@ -659,57 +807,83 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
       seg.rungB.scale.set(1, rungScale, 1);
     }
 
-    // Position RNA Polymerase along the DNA gene
     _vA.lerpVectors(dnaStart, dnaEnd, polyU);
     polyGroup.position.set(_vA.x, _vA.y + Math.sin(elapsed * 1.4) * 0.04, _vA.z + 0.06);
     polyGroup.rotation.z = Math.sin(elapsed * 0.8) * 0.05;
-    polyGroup.scale.setScalar(t > 0.28 ? THREE.MathUtils.lerp(1, 0.88, THREE.MathUtils.clamp((t - 0.28) / 0.1, 0, 1)) : 1);
+    polyGroup.scale.setScalar(
+      t > 0.2 ? THREE.MathUtils.lerp(1, 0.86, THREE.MathUtils.clamp((t - 0.2) / 0.1, 0, 1)) : 1
+    );
 
     // -------------------------------------------------------------------------
-    // B. mRNA Strand Position Along Spline Across All 5 Stages
+    // Stage 2: RNA Processing / Splicing & 5' Cap (0.16 -> 0.28)
     // -------------------------------------------------------------------------
-    // Anchor math:
-    // At t = 0.00..0.22: mRNA emerges from polymerase (head advances from u=0.04 to u=0.22 near pore).
-    // At t = 0.22..0.36: mRNA exports through pore so Codon 0 (base indices 3,4,5; center index 4)
-    //                    reaches P-site at curve u = 0.525 (world x ≈ 2.55).
-    // At t = 0.36..0.48: Initiation — mRNA holds steady at P-site offset.
-    // At t = 0.48..0.88: Elongation — 6 translocation steps + final shift to stop codon (7 total shifts).
-    //
-    // Curve u for P-site center (x = 2.55, y = -1.35): let's compute exact base offset!
-    const pSiteCurveU = 0.522;
-    const codonCurveSpan = baseSpacing * 3; // 3 bases per codon
+    const procU = THREE.MathUtils.clamp((t - 0.16) / 0.12, 0, 1);
+    const inProcessing = t >= 0.14 && t <= 0.32;
+    spliceGroup.visible = inProcessing;
+    intronGroup.visible = t >= 0.16 && t <= 0.34;
 
-    // How many codons have shifted past P-site?
+    if (inProcessing) {
+      const spliceDock = THREE.MathUtils.smoothstep(procU, 0.0, 0.25);
+      const spliceExit = THREE.MathUtils.smoothstep(procU, 0.78, 1.0);
+      spliceGroup.position.set(
+        -5.8,
+        THREE.MathUtils.lerp(4.0, 2.28, spliceDock) + spliceExit * 1.7,
+        -0.15
+      );
+      spliceGroup.rotation.z = elapsed * 0.45;
+      spliceGroup.scale.setScalar(1 - spliceExit * 0.4);
+    }
+
+    if (intronGroup.visible) {
+      const lariatLift = THREE.MathUtils.smoothstep(t, 0.19, 0.33);
+      intronGroup.position.set(
+        -5.8 + lariatLift * 0.4,
+        2.35 + lariatLift * 1.9,
+        -0.1 + lariatLift * 0.3
+      );
+      intronGroup.rotation.z = lariatLift * 1.6 + Math.sin(elapsed) * 0.12;
+      intronGroup.scale.setScalar(
+        THREE.MathUtils.smoothstep(t, 0.16, 0.21) * (1 - THREE.MathUtils.smoothstep(t, 0.29, 0.34))
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 3-5: mRNA Path & Codon Shift
+    // -------------------------------------------------------------------------
+    const pSiteCurveU = 0.505;
+    const codonCurveSpan = baseSpacing * 3;
+    const totalElongCycles = Math.max(1, stopCodonIndex - 1); // e.g., 10 cycles (codons 1..10)
+
     let codonShiftCount = 0;
-    if (t >= 0.48 && t < 0.88) {
-      const elongU = (t - 0.48) / 0.4; // 0..1 across 6 elongation steps (codons 1..6)
-      const cycleFloat = elongU * 6;
+    if (t >= 0.46 && t < 0.88) {
+      const elongU = (t - 0.46) / 0.42;
+      const cycleFloat = elongU * totalElongCycles;
       const cycleIdx = Math.floor(cycleFloat);
       const localU = cycleFloat - cycleIdx;
-      // Smooth translocation happens during localU ∈ [0.62, 1.00]
       const stepTrans = THREE.MathUtils.smoothstep(localU, 0.62, 1.0);
       codonShiftCount = cycleIdx + stepTrans;
     } else if (t >= 0.88) {
-      // Shift one more partial/full step so Stop codon UAA (index 7) sits right in A-site (codon 6 in P-site)
-      codonShiftCount = 6;
+      codonShiftCount = totalElongCycles;
     }
 
-    // Center of base index 4 (middle of Codon 0 AUG) when codonShiftCount = 0
-    const exportFrac = THREE.MathUtils.smoothstep(t, 0.2, 0.36);
-    const transGrowth = THREE.MathUtils.smoothstep(t, 0.01, 0.22);
+    const exportFrac = THREE.MathUtils.smoothstep(t, 0.28, 0.38);
+    const transGrowth = THREE.MathUtils.smoothstep(t, 0.01, 0.16);
 
-    // Base 0's curve u position:
-    // During transcription (exportFrac = 0), base 0 leads from u=0.05 -> u=0.22
-    // During export (exportFrac -> 1), base 4 reaches pSiteCurveU (so base 0 is at pSiteCurveU - 4*baseSpacing)
-    const startBase0U = THREE.MathUtils.lerp(0.05, 0.23, transGrowth);
+    // Base 0 leads from u=0.04 -> u=0.19 inside nucleus, then exports so codon 0 (base 4) hits P-site
+    const startBase0U = THREE.MathUtils.lerp(0.04, 0.18, transGrowth);
     const dockedBase0U = pSiteCurveU - 4 * baseSpacing - codonShiftCount * codonCurveSpan;
     const base0U = THREE.MathUtils.lerp(startBase0U, dockedBase0U, exportFrac);
 
-    const visibleBaseRatio = t < 0.22 ? THREE.MathUtils.clamp(t / 0.2, 0.06, 1) : 1;
-    const visibleTailU = base0U - 2 * baseSpacing;
-    const maxVisibleU = base0U + (MRNA_SEQUENCE.length * visibleBaseRatio + 1) * baseSpacing;
+    // Poly-A tail grows during Stage 2 processing (indices 39..43)
+    const polyAGrowth = t >= 0.16 ? THREE.MathUtils.smoothstep(t, 0.2, 0.27) : 0;
+    const baseVisibleLimit =
+      t < 0.16
+        ? Math.max(3, Math.floor(39 * THREE.MathUtils.clamp(t / 0.15, 0.08, 1)))
+        : 39 + Math.round(5 * polyAGrowth);
 
-    // Position mRNA backbone instanced spheres along visible spline interval
+    const visibleTailU = base0U - 1.5 * baseSpacing;
+    const maxVisibleU = base0U + (baseVisibleLimit + 0.5) * baseSpacing;
+
     for (let i = 0; i < mrnaTotalSamples; i++) {
       const f = i / (mrnaTotalSamples - 1);
       const u = THREE.MathUtils.lerp(
@@ -717,7 +891,7 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
         Math.min(0.99, maxVisibleU),
         f
       );
-      if (maxVisibleU <= visibleTailU + 0.005) {
+      if (maxVisibleU <= visibleTailU + 0.004) {
         _scale.set(0, 0, 0);
       } else {
         mrnaBasePath.getPointAt(THREE.MathUtils.clamp(u, 0, 1), _vA);
@@ -729,12 +903,19 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     }
     mrnaBackboneInst.instanceMatrix.needsUpdate = true;
 
-    // Position each of the 30 nucleotide base bars & codon brackets
+    // Golden 5' Cap sits on base 0 once Stage 2 begins
+    const capU = THREE.MathUtils.clamp(base0U - baseSpacing * 0.8, 0.01, 0.98);
+    capGroup.visible = t >= 0.16 && base0U > 0.015;
+    if (capGroup.visible) {
+      mrnaBasePath.getPointAt(capU, _vA);
+      capGroup.position.copy(_vA);
+      capGroup.rotation.y = elapsed * 0.8;
+    }
+
     for (let i = 0; i < mrnaNodes.length; i++) {
       const node = mrnaNodes[i];
       const u = base0U + i * baseSpacing;
-      const isTranscribed = i / mrnaNodes.length <= visibleBaseRatio;
-      const visible = isTranscribed && u >= 0.02 && u <= 0.985;
+      const visible = i < baseVisibleLimit && u >= 0.02 && u <= 0.985;
 
       node.stem.visible = visible;
       node.tip.visible = visible;
@@ -745,15 +926,13 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
       if (visible) {
         mrnaBasePath.getPointAt(u, _vA);
         mrnaBasePath.getTangentAt(u, _vB);
-        // Normal pointing upward relative to strand
         _vC.set(-_vB.y, _vB.x, 0).normalize();
 
         node.stem.position.copy(_vA).addScaledVector(_vC, 0.19);
         node.stem.quaternion.setFromUnitVectors(_vUp, _vC);
-        node.tip.position.copy(_vA).addScaledVector(_vC, 0.37);
+        node.tip.position.copy(_vA).addScaledVector(_vC, 0.36);
 
         if (node.codonBracket) {
-          // Place bracket under the middle base (i + 1)
           const midU = THREE.MathUtils.clamp(u + baseSpacing, 0.02, 0.98);
           mrnaBasePath.getPointAt(midU, _vA);
           mrnaBasePath.getTangentAt(midU, _vB);
@@ -765,19 +944,19 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     }
 
     // -------------------------------------------------------------------------
-    // C. Ribosome Subunit Assembly & Disassembly
+    // Stage 4-6: Ribosome Subunits
     // -------------------------------------------------------------------------
     const smallClamp =
-      t < 0.36
+      t < 0.38
         ? 0
         : t < 0.88
-          ? THREE.MathUtils.smoothstep(t, 0.36, 0.42)
+          ? THREE.MathUtils.smoothstep(t, 0.38, 0.42)
           : 1 - THREE.MathUtils.smoothstep(t, 0.93, 1.0);
     const largeClamp =
-      t < 0.41
+      t < 0.42
         ? 0
         : t < 0.88
-          ? THREE.MathUtils.smoothstep(t, 0.41, 0.48)
+          ? THREE.MathUtils.smoothstep(t, 0.42, 0.46)
           : 1 - THREE.MathUtils.smoothstep(t, 0.92, 0.99);
 
     smallSubunit.position.set(
@@ -795,7 +974,7 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     largeSubunit.rotation.z = THREE.MathUtils.lerp(0.16, 0, largeClamp);
 
     // -------------------------------------------------------------------------
-    // D. tRNA Docking, Peptide Transfer, Translocation, E-Site Exit & Polypeptide
+    // tRNAs, Hydrogen Bonds & Polypeptide Chain
     // -------------------------------------------------------------------------
     const pSiteX = 2.55;
     const aSiteX = 3.56;
@@ -803,28 +982,34 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     const dockedY = -0.34;
     const siteZ = 0.36;
 
-    // Ambient waiting tRNAs float gently
-    ambientTRNA1.group.position.y = 2.35 + Math.sin(elapsed * 1.2) * 0.14;
+    const matchActive = Boolean(matchOptions?.active);
+    ambientTRNA1.group.visible = !matchActive;
+    ambientTRNA2.group.visible = !matchActive;
+    ambientTRNA1.group.position.y = 2.5 + Math.sin(elapsed * 1.2) * 0.14;
     ambientTRNA1.group.rotation.z = -0.35 + Math.sin(elapsed * 0.8) * 0.06;
-    ambientTRNA2.group.position.y = 3.6 + Math.cos(elapsed * 1.0) * 0.16;
+    ambientTRNA2.group.position.y = 3.8 + Math.cos(elapsed * 1.0) * 0.16;
     ambientTRNA2.group.rotation.z = -0.5 + Math.cos(elapsed * 0.7) * 0.06;
 
-    // Default hide active tRNAs and beads; turn on per phase
     tRNAPSite.group.visible = false;
     tRNAASite.group.visible = false;
     tRNAESite.group.visible = false;
+    hBondGroup.visible = false;
     rfGroup.visible = false;
+
+    for (const ch of matchChoiceActors) {
+      ch.group.visible = false;
+    }
 
     let completedResidues = 0;
     let chainAnchorWorld = _vA.set(pSiteX + 0.3, 0.45, siteZ);
-    let terminatedFloat = 0;
+    let foldBlend = 0;
 
-    if (t >= 0.38 && t < 0.48) {
-      // Initiation: Initiator Met-tRNA arrives into P-site
-      const initU = THREE.MathUtils.smoothstep(t, 0.38, 0.46);
+    if (t >= 0.39 && t < 0.46) {
+      const initU = THREE.MathUtils.smoothstep(t, 0.39, 0.45);
       tRNAPSite.group.visible = true;
       tRNAPSite.aminoSphere.visible = true;
-      setTRNACodonColors(tRNAPSite, CODONS[0].anticodon!, CODONS[0].color);
+      const c0 = decodedCodons[0];
+      if (c0?.anticodon) setTRNACodonColors(tRNAPSite, c0.anticodon, c0.color);
 
       tRNAPSite.group.position.set(
         THREE.MathUtils.lerp(4.4, pSiteX, initU),
@@ -832,26 +1017,26 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
         siteZ
       );
       tRNAPSite.group.rotation.z = THREE.MathUtils.lerp(-0.4, 0, initU);
-      completedResidues = initU > 0.85 ? 1 : 0;
+      completedResidues = initU > 0.8 ? 1 : 0;
       chainAnchorWorld.set(pSiteX + 0.56, dockedY + 0.82, siteZ);
-    } else if (t >= 0.48 && t < 0.88) {
-      // Elongation: 6 codon cycles (incoming codons 1..6)
-      const elongU = (t - 0.48) / 0.4;
-      const cycleFloat = Math.min(5.9999, elongU * 6);
-      const cycleIdx = Math.floor(cycleFloat); // 0..5 -> incoming codonIdx = cycleIdx + 1 (1..6)
+    } else if (t >= 0.46 && t < 0.88) {
+      const elongU = (t - 0.46) / 0.42;
+      const cycleFloat = Math.min(totalElongCycles - 0.0001, elongU * totalElongCycles);
+      const cycleIdx = Math.floor(cycleFloat);
       const localU = cycleFloat - cycleIdx;
 
-      const pCodonIdx = cycleIdx; // codon in P-site before translocation
-      const aCodonIdx = cycleIdx + 1; // incoming codon in A-site
+      const pCodonIdx = cycleIdx;
+      const aCodonIdx = cycleIdx + 1;
+      const pCodon = decodedCodons[pCodonIdx];
+      const aCodon = decodedCodons[aCodonIdx];
 
       const dockU = THREE.MathUtils.smoothstep(localU, 0.0, 0.38);
       const transferU = THREE.MathUtils.smoothstep(localU, 0.38, 0.62);
       const transU = THREE.MathUtils.smoothstep(localU, 0.62, 1.0);
 
-      // P-site tRNA (moves P -> E during translocation)
       tRNAPSite.group.visible = true;
-      tRNAPSite.aminoSphere.visible = false; // Amino acid is already part of polypeptide chain
-      setTRNACodonColors(tRNAPSite, CODONS[pCodonIdx].anticodon!);
+      tRNAPSite.aminoSphere.visible = false;
+      if (pCodon?.anticodon) setTRNACodonColors(tRNAPSite, pCodon.anticodon);
       tRNAPSite.group.position.set(
         THREE.MathUtils.lerp(pSiteX, eSiteX, transU),
         dockedY,
@@ -859,60 +1044,101 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
       );
       tRNAPSite.group.rotation.z = THREE.MathUtils.lerp(0, 0.08, transU);
 
-      // A-site tRNA (arrives from upper-right -> docks at A-site -> shifts to P-site)
-      tRNAASite.group.visible = true;
-      setTRNACodonColors(tRNAASite, CODONS[aCodonIdx].anticodon!, CODONS[aCodonIdx].color);
-      tRNAASite.aminoSphere.visible = transferU < 0.45; // merges into chain on transfer
+      // In Match Mode during decision pause (localU < 0.15), show 3 interactive choice tRNAs in cytoplasm!
+      if (matchActive && localU < 0.15 && matchOptions && matchOptions.choices.length === 3) {
+        const candidatePositions: [number, number, number][] = [
+          [5.6, 2.35, 0.9],
+          [7.4, 1.15, 0.65],
+          [6.5, 3.55, 0.1],
+        ];
+        matchOptions.choices.forEach((choice, idx) => {
+          const actor = matchChoiceActors[idx];
+          actor.group.visible = true;
+          if (choice.anticodon) {
+            setTRNACodonColors(actor, choice.anticodon, choice.color);
+          }
+          const basePos = candidatePositions[idx];
+          const bob = Math.sin(elapsed * 1.6 + idx * 2.1) * 0.12;
+          let px = basePos[0];
+          let py = basePos[1] + bob;
+          let pz = basePos[2];
+          let rotZ = -0.3 + Math.sin(elapsed + idx) * 0.05;
 
-      const ax =
-        dockU < 1
-          ? THREE.MathUtils.lerp(6.4, aSiteX, dockU)
-          : THREE.MathUtils.lerp(aSiteX, pSiteX, transU);
-      const ay =
-        dockU < 1
-          ? THREE.MathUtils.lerp(1.9, dockedY, dockU)
-          : dockedY;
-      const az =
-        dockU < 1
-          ? THREE.MathUtils.lerp(0.8, siteZ, dockU)
-          : siteZ;
-      tRNAASite.group.position.set(ax, ay, az);
-      tRNAASite.group.rotation.z =
-        dockU < 1 ? THREE.MathUtils.lerp(-0.48, 0, dockU) : 0;
+          // Proofreading bounce animation when rejected!
+          if (matchOptions.rejectedChoiceIndex === idx && matchOptions.rejectedTimer > 0) {
+            const rejPhase = Math.sin(matchOptions.rejectedTimer * Math.PI);
+            px = THREE.MathUtils.lerp(basePos[0], aSiteX + 0.5, rejPhase);
+            py = THREE.MathUtils.lerp(basePos[1], dockedY + 0.4, rejPhase);
+            rotZ += Math.sin(matchOptions.rejectedTimer * Math.PI * 5) * 0.35;
+          }
 
-      // E-site tRNA (exits during dock phase if cycleIdx > 0)
+          actor.group.position.set(px, py, pz);
+          actor.group.rotation.z = rotZ;
+
+          const isChoiceHovered = currentHoveredChoice === idx;
+          actor.bodyMat.emissive.setHex(isChoiceHovered ? 0x0284c7 : 0x000000);
+          actor.bodyMat.emissiveIntensity = isChoiceHovered ? 0.32 : 0;
+          actor.group.scale.setScalar(isChoiceHovered ? 1.09 : 1.0);
+        });
+      } else if (aCodon?.anticodon) {
+        tRNAASite.group.visible = true;
+        setTRNACodonColors(tRNAASite, aCodon.anticodon, aCodon.color);
+        tRNAASite.aminoSphere.visible = transferU < 0.45;
+
+        const ax =
+          dockU < 1
+            ? THREE.MathUtils.lerp(6.4, aSiteX, dockU)
+            : THREE.MathUtils.lerp(aSiteX, pSiteX, transU);
+        const ay = dockU < 1 ? THREE.MathUtils.lerp(1.9, dockedY, dockU) : dockedY;
+        const az = dockU < 1 ? THREE.MathUtils.lerp(0.8, siteZ, dockU) : siteZ;
+        tRNAASite.group.position.set(ax, ay, az);
+        tRNAASite.group.rotation.z = dockU < 1 ? THREE.MathUtils.lerp(-0.48, 0, dockU) : 0;
+
+        // Hydrogen Bond Bridges appear when A-site tRNA docks and before translocation!
+        if (dockU > 0.85 && transU < 0.25) {
+          hBondGroup.visible = true;
+          const hIntensity = 0.6 + Math.sin(elapsed * 8) * 0.25;
+          mats.hBondGlow.emissiveIntensity = hIntensity;
+          for (let b = 0; b < 3; b++) {
+            const baseCh = aCodon.codon[b] || 'A';
+            const triple = baseCh === 'G' || baseCh === 'C';
+            hBondMeshes[b].scale.set(triple ? 1.25 : 0.85, 1, triple ? 1.25 : 0.85);
+          }
+        }
+      }
+
       if (cycleIdx > 0) {
         const exitU = THREE.MathUtils.smoothstep(localU, 0.0, 0.55);
-        if (exitU < 0.98) {
+        const eCodon = decodedCodons[cycleIdx - 1];
+        if (exitU < 0.98 && eCodon?.anticodon) {
           tRNAESite.group.visible = true;
           tRNAESite.aminoSphere.visible = false;
-          setTRNACodonColors(tRNAESite, CODONS[cycleIdx - 1].anticodon!);
+          setTRNACodonColors(tRNAESite, eCodon.anticodon);
           tRNAESite.group.position.set(
-            THREE.MathUtils.lerp(eSiteX, -1.6, exitU),
-            THREE.MathUtils.lerp(dockedY, 2.1, exitU),
+            THREE.MathUtils.lerp(eSiteX, -1.8, exitU),
+            THREE.MathUtils.lerp(dockedY, 2.2, exitU),
             THREE.MathUtils.lerp(siteZ, 0.7, exitU)
           );
           tRNAESite.group.rotation.z = THREE.MathUtils.lerp(0.08, 0.55, exitU);
         }
       }
 
-      // Polypeptide count & anchor smoothly transition from P-site tRNA to A-site tRNA during peptide bond transfer!
       completedResidues = transferU > 0.3 ? aCodonIdx + 1 : pCodonIdx + 1;
       const pAnchorX = THREE.MathUtils.lerp(pSiteX, eSiteX, transU) + 0.56;
-      const aAnchorX = ax + 0.56;
+      const aAnchorX = tRNAASite.group.visible ? tRNAASite.group.position.x + 0.56 : pAnchorX;
       const chainX = THREE.MathUtils.lerp(pAnchorX, aAnchorX, transferU);
-      const chainY = dockedY + 0.82;
-      chainAnchorWorld.set(chainX, chainY, siteZ);
+      chainAnchorWorld.set(chainX, dockedY + 0.82, siteZ);
     } else if (t >= 0.88) {
-      // Termination: Codon 6 (Arg) tRNA in P-site, Release Factor enters A-site on UAA
-      const rfArrive = THREE.MathUtils.smoothstep(t, 0.88, 0.93);
-      const releaseU = THREE.MathUtils.smoothstep(t, 0.93, 1.0);
+      // Termination & 3D Protein Folding
+      const rfArrive = THREE.MathUtils.smoothstep(t, 0.88, 0.92);
+      const releaseU = THREE.MathUtils.smoothstep(t, 0.92, 0.97);
+      foldBlend = THREE.MathUtils.smoothstep(t, 0.93, 1.0);
 
-      // P-site tRNA releases at end
-      if (releaseU < 0.95) {
+      const lastCoding = decodedCodons[Math.max(0, stopCodonIndex - 1)];
+      if (releaseU < 0.95 && lastCoding?.anticodon) {
         tRNAPSite.group.visible = true;
         tRNAPSite.aminoSphere.visible = false;
-        setTRNACodonColors(tRNAPSite, CODONS[6].anticodon!);
+        setTRNACodonColors(tRNAPSite, lastCoding.anticodon);
         tRNAPSite.group.position.set(
           THREE.MathUtils.lerp(pSiteX, 0.8, releaseU),
           THREE.MathUtils.lerp(dockedY, 1.4, releaseU),
@@ -929,15 +1155,12 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
       );
       rfGroup.rotation.z = THREE.MathUtils.lerp(-0.35, 0, rfArrive);
 
-      completedResidues = 7;
-      terminatedFloat = releaseU * 1.9;
-      chainAnchorWorld.set(pSiteX + 0.45, dockedY + 0.85 + terminatedFloat, siteZ);
+      completedResidues = stopCodonIndex;
+      chainAnchorWorld.set(pSiteX + 0.45, dockedY + 0.95 + releaseU * 1.9, siteZ);
     }
 
-    // Update Polypeptide Chain beads & peptide bonds
-    // Newest residue (index = completedResidues - 1) is closest to chainAnchorWorld;
-    // older residues feed upward out of the ribosomal exit tunnel!
-    for (let i = 0; i < 7; i++) {
+    // Update Polypeptide Chain & 3D Helical Folding at Termination
+    for (let i = 0; i < maxResidues; i++) {
       const bead = chainBeads[i];
       if (i >= completedResidues) {
         bead.visible = false;
@@ -945,13 +1168,27 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
       }
       bead.visible = true;
       const distFromTip = completedResidues - 1 - i;
-      const bx =
+
+      // Extended emerging path
+      const extX =
         chainAnchorWorld.x +
         Math.sin(distFromTip * 0.85 + elapsed * 1.2) * 0.28 -
-        distFromTip * 0.14;
-      const by = chainAnchorWorld.y + distFromTip * 0.36;
-      const bz = chainAnchorWorld.z + Math.cos(distFromTip * 0.7 + elapsed * 0.9) * 0.16;
-      bead.position.set(bx, by, bz);
+        distFromTip * 0.12;
+      const extY = chainAnchorWorld.y + distFromTip * 0.34;
+      const extZ = chainAnchorWorld.z + Math.cos(distFromTip * 0.7 + elapsed * 0.9) * 0.16;
+
+      // Compact 3D Alpha-Helix / Tertiary Globular Fold
+      const helixAngle = i * 1.75 + elapsed * 0.35;
+      const foldRadius = 0.44 + Math.sin(i * 0.6) * 0.12;
+      const foldX = chainAnchorWorld.x + Math.cos(helixAngle) * foldRadius;
+      const foldY = chainAnchorWorld.y + 0.9 + (i - completedResidues * 0.5) * 0.18;
+      const foldZ = chainAnchorWorld.z + Math.sin(helixAngle) * foldRadius;
+
+      bead.position.set(
+        THREE.MathUtils.lerp(extX, foldX, foldBlend),
+        THREE.MathUtils.lerp(extY, foldY, foldBlend),
+        THREE.MathUtils.lerp(extZ, foldZ, foldBlend)
+      );
 
       if (activeTarget === 'polypeptide') {
         (bead.material as THREE.MeshStandardMaterial).emissive.setHex(0x64748b);
@@ -962,7 +1199,7 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
       }
     }
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < maxResidues - 1; i++) {
       const bond = chainBonds[i];
       if (i + 1 >= completedResidues) {
         bond.visible = false;
@@ -989,8 +1226,18 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
     for (const m of disposableMaterials) {
       m.dispose();
     }
-    const trnas = [tRNAPSite, tRNAASite, tRNAESite, ambientTRNA1, ambientTRNA2];
+    const trnas = [
+      tRNAPSite,
+      tRNAASite,
+      tRNAESite,
+      ambientTRNA1,
+      ambientTRNA2,
+      ...matchChoiceActors,
+    ];
     for (const actor of trnas) {
+      if (actor.bodyMat !== mats.trnaBody) {
+        actor.bodyMat.dispose();
+      }
       actor.aminoMat.dispose();
       for (const pm of actor.prongMats) {
         pm.dispose();
@@ -1006,8 +1253,9 @@ export function buildMolecularScene(mats: MolecularMaterials): MolecularSceneCon
   return {
     root,
     selectableRoots,
-    update,
+    setSequence,
     setHighlight,
+    update,
     dispose,
   };
 }

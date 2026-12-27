@@ -1,0 +1,6 @@
+{
+  "name": "RNA Translation 3D",
+  "description": "Interactive NIH-inspired 3D visualization of DNA transcription, RNA splicing, nuclear export, and ribosomal translation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

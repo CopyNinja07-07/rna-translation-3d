@@ -5,10 +5,15 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   CAMERA_PRESETS,
   CameraPresetId,
+  FULL_DURATION_SECONDS,
+  RNANucleotide,
   StructureId,
 } from '../data/biologyData';
 import { createMolecularMaterials, detectSoftwareWebGL } from '../scene/materials';
-import { buildMolecularScene } from '../scene/molecularModels';
+import {
+  buildMolecularScene,
+  MolecularSceneController,
+} from '../scene/molecularModels';
 
 export interface HoverState {
   structureId: StructureId;
@@ -23,6 +28,9 @@ interface MolecularViewportProps {
   cameraPreset: CameraPresetId;
   cameraTrigger: number;
   selectedStructure: StructureId | null;
+  codons: string[];
+  intronBases: RNANucleotide[];
+  xrayMode: boolean;
   onProgressTick: (nextProgress: number, reachedEnd: boolean) => void;
   onHoverChange: (hover: HoverState | null) => void;
   onSelectStructure: (id: StructureId | null) => void;
@@ -49,6 +57,9 @@ export default function MolecularViewport({
   cameraPreset,
   cameraTrigger,
   selectedStructure,
+  codons,
+  intronBases,
+  xrayMode,
   onProgressTick,
   onHoverChange,
   onSelectStructure,
@@ -56,12 +67,14 @@ export default function MolecularViewport({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
 
-  // Mutable refs so React HUD updates never tear down or recreate WebGL
   const progressRef = useRef(progress);
   const isPlayingRef = useRef(isPlaying);
   const speedRef = useRef(speed);
   const selectedRef = useRef<StructureId | null>(selectedStructure);
   const hoveredRef = useRef<StructureId | null>(null);
+
+  const sceneCtrlRef = useRef<MolecularSceneController | null>(null);
+  const matsRef = useRef<ReturnType<typeof createMolecularMaterials> | null>(null);
 
   const onProgressTickRef = useRef(onProgressTick);
   const onHoverChangeRef = useRef(onHoverChange);
@@ -92,6 +105,14 @@ export default function MolecularViewport({
   useEffect(() => {
     selectedRef.current = selectedStructure;
   }, [selectedStructure]);
+
+  useEffect(() => {
+    sceneCtrlRef.current?.setSequence(codons, intronBases);
+  }, [codons, intronBases]);
+
+  useEffect(() => {
+    matsRef.current?.setXrayMode(xrayMode);
+  }, [xrayMode]);
 
   useEffect(() => {
     onProgressTickRef.current = onProgressTick;
@@ -133,7 +154,10 @@ export default function MolecularViewport({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight
+    );
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -143,10 +167,9 @@ export default function MolecularViewport({
     canvas.style.height = '100%';
     container.appendChild(canvas);
 
-    // Scene & Clinical Daylight Atmosphere
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xeef5f7);
-    scene.fog = new THREE.FogExp2(0xeef5f7, 0.012);
+    scene.fog = new THREE.FogExp2(0xeef5f7, 0.0115);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
@@ -155,8 +178,9 @@ export default function MolecularViewport({
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    // Camera & OrbitControls
-    const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
+    const aspect =
+      (container.clientWidth || window.innerWidth) /
+      (container.clientHeight || window.innerHeight);
     const camera = new THREE.PerspectiveCamera(38, aspect, 0.1, 120);
     camera.position.set(...CAMERA_PRESETS.overview.position);
 
@@ -175,7 +199,6 @@ export default function MolecularViewport({
     };
     controls.addEventListener('start', handleControlStart);
 
-    // 3-Point Daylight Rig
     const hemiLight = new THREE.HemisphereLight(0xf8fcff, 0xd9e6ec, 1.05);
     scene.add(hemiLight);
 
@@ -191,16 +214,19 @@ export default function MolecularViewport({
     rimLight.position.set(-12, 8, -10);
     scene.add(rimLight);
 
-    // Build Molecular Scene
     const mats = createMolecularMaterials(isSoftwareGl);
+    matsRef.current = mats;
+    mats.setXrayMode(xrayMode);
+
     const molScene = buildMolecularScene(mats);
+    sceneCtrlRef.current = molScene;
+    molScene.setSequence(codons, intronBases);
     scene.add(molScene.root);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
 
-    // Raycaster (Layer 1)
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
     const pointer = new THREE.Vector2();
@@ -227,7 +253,11 @@ export default function MolecularViewport({
         if (hitId) {
           hoveredRef.current = hitId;
           canvas.style.cursor = 'pointer';
-          onHoverChangeRef.current({ structureId: hitId, x: e.clientX, y: e.clientY });
+          onHoverChangeRef.current({
+            structureId: hitId,
+            x: e.clientX,
+            y: e.clientY,
+          });
           return;
         }
       }
@@ -249,7 +279,7 @@ export default function MolecularViewport({
       canvas.style.cursor = hoveredRef.current ? 'pointer' : 'grab';
       const dx = e.clientX - pointerDownPos.x;
       const dy = e.clientY - pointerDownPos.y;
-      if (dx * dx + dy * dy > 36) return; // Was an orbit drag, not a click
+      if (dx * dx + dy * dy > 36) return;
 
       updatePointerCoords(e.clientX, e.clientY);
       raycaster.setFromCamera(pointer, camera);
@@ -276,7 +306,6 @@ export default function MolecularViewport({
     canvas.addEventListener('pointerup', handlePointerUp);
     canvas.addEventListener('pointerleave', handlePointerLeave);
 
-    // WebGL Context Loss Safety
     const handleContextLost = (e: Event) => {
       e.preventDefault();
       setWebglError(true);
@@ -287,7 +316,6 @@ export default function MolecularViewport({
     canvas.addEventListener('webglcontextlost', handleContextLost);
     canvas.addEventListener('webglcontextrestored', handleContextRestored);
 
-    // Resize Handling
     const handleResize = () => {
       if (!container) return;
       const w = container.clientWidth || window.innerWidth;
@@ -298,7 +326,6 @@ export default function MolecularViewport({
     };
     window.addEventListener('resize', handleResize);
 
-    // Animation Loop (paced safely on software WebGL via afterDraw)
     let frameId = 0;
     let disposed = false;
     const clock = new THREE.Clock();
@@ -331,22 +358,20 @@ export default function MolecularViewport({
       const delta = Math.min(clock.getDelta(), 0.1);
       const elapsed = clock.getElapsedTime();
 
-      // Advance simulation progress if playing
       if (isPlayingRef.current) {
-        const next = progressRef.current + delta * speedRef.current * 0.036;
+        const next = progressRef.current + (delta * speedRef.current) / FULL_DURATION_SECONDS;
         if (next >= 1.0) {
           progressRef.current = 1.0;
           onProgressTickRef.current(1.0, true);
         } else {
           progressRef.current = next;
-          if (elapsed - lastHudSync > 0.05) {
+          if (elapsed - lastHudSync > 0.08) {
             lastHudSync = elapsed;
             onProgressTickRef.current(next, false);
           }
         }
       }
 
-      // Smooth damped camera preset glide
       if (camTransitionRef.current.active) {
         _camTargetPos.copy(camTransitionRef.current.position);
         _camTargetLook.copy(camTransitionRef.current.target);
@@ -378,7 +403,6 @@ export default function MolecularViewport({
       }
     }
 
-    // Initial render kick
     molScene.update(progressRef.current, 0);
     renderer.render(scene, camera);
     if (isSoftwareGl) {
@@ -439,5 +463,11 @@ export default function MolecularViewport({
     );
   }
 
-  return <div ref={mountRef} className="fixed inset-0 h-full w-full" aria-label="3D RNA Transcription and Translation Simulation" />;
+  return (
+    <div
+      ref={mountRef}
+      className="fixed inset-0 h-full w-full"
+      aria-label="3D RNA Transcription and Translation Simulation"
+    />
+  );
 }
