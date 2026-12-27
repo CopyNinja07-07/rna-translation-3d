@@ -1,4 +1,4 @@
-[![RNA Translation 3D — open the interactive model](public/thumbnail.jpg)](https://copyninja07-07.github.io/rna-translation-3d/)
+[![RNA Translation 3D — open the interactive model](public/social-preview.jpg)](https://copyninja07-07.github.io/rna-translation-3d/)
 
 # RNA Translation 3D
 
@@ -49,3 +49,7 @@ npm run dev
 Open [localhost:3000](http://localhost:3000). For a production build, run `npm run build`. The static site lands in `dist/`.
 
 Curious how it works? Start with [the codons and stages](src/data/biologyData.ts), then see [how Three.js builds the molecules](src/scene/molecularModels.ts) and [how React connects the controls](src/App.tsx).
+
+## Type and artwork
+
+The cover is a studio render inspired by the ribosome view. The explorer uses [Plus Jakarta Sans](https://github.com/google/fonts/tree/main/ofl/plusjakartasans) and [IBM Plex Mono](https://github.com/google/fonts/tree/main/ofl/ibmplexmono). Both are served locally, with their [font files and licenses](public/fonts) included.
